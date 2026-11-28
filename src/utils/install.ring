@@ -153,29 +153,64 @@ class Installer
 		curl_easy_setopt(curl, CURLOPT_URL, cApiUrl)
 		curl_easy_setopt(curl, CURLOPT_USERAGENT, "Ring CFFI Installer")
 		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1)
-
 		if cOSName = "windows"
 			curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0)
 		ok
-
 		cJsonResponse = curl_easy_perform_silent(curl)
 		curl_easy_cleanup(curl)
 
-		if len(cJsonResponse) < 10
+		oResponse = NULL
+		aAssets = []
+		if len(cJsonResponse) >= 10
+			try
+				oResponse = json_parse(cJsonResponse)
+			catch
+				oResponse = NULL
+			done
+			if not json_isobject(oResponse)
+				oResponse = NULL
+			else
+				aAssets = oResponse.getValue("assets")
+			ok
+		ok
+
+		# /releases/latest excludes pre-releases and 404s until 1.0 is published.
+		# Fall back to the newest release (including pre-releases) while previewing.
+		if (isNull(oResponse) or len(aAssets) = 0) and cReleaseTag = ""
+			logWarning("No stable release found, trying the latest pre-release...")
+			cAllUrl = "https://api.github.com/repos/" + C_REPO_USER + "/" +
+					  C_REPO_NAME + "/releases"
+			curl = curl_easy_init()
+			curl_easy_setopt(curl, CURLOPT_URL, cAllUrl)
+			curl_easy_setopt(curl, CURLOPT_USERAGENT, "Ring CFFI Installer")
+			curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1)
+			if cOSName = "windows"
+				curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0)
+			ok
+			cAllJson = curl_easy_perform_silent(curl)
+			curl_easy_cleanup(curl)
+
+			if len(cAllJson) >= 10
+				try
+					aReleases = json_parse(cAllJson)
+				catch
+					aReleases = []
+				done
+				if isList(aReleases) and len(aReleases) > 0
+					oResponse = aReleases[1]
+					if json_isobject(oResponse)
+						aAssets = oResponse.getValue("assets")
+					else
+						oResponse = NULL
+					ok
+				ok
+			ok
+		ok
+
+		if isNull(oResponse)
 			return failInstall("Failed to retrieve release information.")
 		ok
 
-		try
-			oResponse = json_parse(cJsonResponse)
-		catch
-			return failInstall("Failed to parse GitHub response.")
-		done
-
-		if not json_isobject(oResponse)
-			return failInstall("Invalid JSON response format.")
-		ok
-
-		aAssets = oResponse.getValue("assets")
 		if len(aAssets) = 0
 			return failInstall("No assets found in the selected release.")
 		ok
@@ -207,11 +242,9 @@ class Installer
 		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1)
 		curl_easy_setopt(curl, CURLOPT_USERAGENT, "Ring CFFI Installer")
 		curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 1)
-
 		if cOSName = "windows"
 			curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0)
 		ok
-
 		cContent = curl_easy_perform_silent(curl)
 		curl_easy_cleanup(curl)
 
