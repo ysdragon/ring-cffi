@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [ master ]
+    tags: [ 'v*' ]
     paths:
     - '**.c'
     - '**.h'
@@ -53,17 +54,12 @@ jobs:
     with:
       ring-version: master
 
-  update-libs:
+  release:
     runs-on: ubuntu-latest
     needs: [ alpine, freebsd, macos, ubuntu, windows ]
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/master') || github.event_name == 'workflow_dispatch'
-
-    outputs:
-      head_sha: ${{ steps.push.outputs.head_sha }}
-
+    if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
-
     steps:
     - name: Checkout repository
       uses: actions/checkout@v7
@@ -73,44 +69,112 @@ jobs:
       with:
         path: artifacts
 
-    - name: Copy artifacts to lib directory
+    - name: Prepare release assets
       run: |
-        mkdir -p lib
-        for artifact_dir in artifacts/*/; do
-          if [ -d "$artifact_dir" ]; then
-            cp -a "${artifact_dir}." "lib/"
-          fi
-        done
+        mkdir -p assets
+        cp artifacts/ring-cffi-ubuntu-24.04-amd64/linux/amd64/libring_cffi.so assets/ring_cffi-linux-amd64.so
+        cp artifacts/ring-cffi-ubuntu-24.04-arm64/linux/arm64/libring_cffi.so assets/ring_cffi-linux-arm64.so
+        cp artifacts/ring-cffi-alpine-amd64/linux/musl/amd64/libring_cffi.so assets/ring_cffi-linux-musl-amd64.so
+        cp artifacts/ring-cffi-alpine-arm64/linux/musl/arm64/libring_cffi.so assets/ring_cffi-linux-musl-arm64.so
+        cp artifacts/ring-cffi-freebsd-amd64/freebsd/amd64/libring_cffi.so assets/ring_cffi-freebsd-amd64.so
+        cp artifacts/ring-cffi-macos-amd64/macos/amd64/libring_cffi.dylib assets/ring_cffi-macos-amd64.dylib
+        cp artifacts/ring-cffi-macos-arm64/macos/arm64/libring_cffi.dylib assets/ring_cffi-macos-arm64.dylib
+        cp artifacts/ring-cffi-windows-amd64/windows/amd64/ring_cffi.dll assets/ring_cffi-windows-amd64.dll
+        cp artifacts/ring-cffi-windows-arm64/windows/arm64/ring_cffi.dll assets/ring_cffi-windows-arm64.dll
+        cp artifacts/ring-cffi-windows-i386/windows/i386/ring_cffi.dll assets/ring_cffi-windows-i386.dll
+        ls -l assets
 
-    - name: Commit and push changes
-      id: push
-      run: |
-        git config --global user.name 'github-actions[bot]'
-        git config --global user.email 'github-actions[bot]@users.noreply.github.com'
-        git add lib
-        if ! git diff --staged --quiet; then
-          git commit -m "chore: update prebuilt libraries"
-          git push
-        else
-          echo "No library changes to commit."
-        fi
-        echo "head_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    - name: Upload assets to the release
+      uses: softprops/action-gh-release@v2
+      with:
+        files: assets/*
+        fail_on_unmatched_files: true
+        prerelease: ${{ contains(github.ref_name, '-') }}
 
   test:
-    needs: [ update-libs ]
-    if: needs.update-libs.result == 'success'
+    needs: [ alpine, freebsd, macos, ubuntu, windows ]
     strategy:
+      fail-fast: false
       matrix:
-        os: [ macos-latest, ubuntu-latest, ubuntu-24.04-arm, windows-latest ]
+        include:
+        - os: macos-latest
+          artifact: ring-cffi-macos-arm64
+        - os: ubuntu-latest
+          artifact: ring-cffi-ubuntu-24.04-amd64
+        - os: ubuntu-24.04-arm
+          artifact: ring-cffi-ubuntu-24.04-arm64
+        - os: windows-latest
+          artifact: ring-cffi-windows-amd64
+        - os: windows-11-arm
+          artifact: ring-cffi-windows-arm64
+          msvc_arch: arm64
+          cmake_arch: ARM64
+        - os: windows-latest
+          artifact: ring-cffi-windows-i386
+          msvc_arch: x86
+          cmake_arch: Win32
+        - os: ubuntu-latest
+          artifact: ring-cffi-freebsd-amd64
+          freebsd: true
     runs-on: ${{ matrix.os }}
     steps:
-    - uses: actions/checkout@v7
+    - name: Checkout repository
+      uses: actions/checkout@v7
+
+    - name: Download built library for this platform
+      uses: actions/download-artifact@v8
       with:
-        ref: ${{ needs.update-libs.outputs.head_sha }}
+        name: ${{ matrix.artifact }}
+        path: lib
+
+    - name: Set up MSVC Developer Command Prompt
+      if: matrix.msvc_arch != ''
+      uses: ilammy/msvc-dev-cmd@v1
+      with:
+        arch: ${{ matrix.msvc_arch }}
+
+    - name: Clone and build Ring Language (Windows x86/ARM64)
+      if: matrix.msvc_arch != ''
+      shell: cmd
+      run: |
+        git clone --depth 1 https://github.com/ring-lang/ring.git ring
+        cd ring/language
+        cmake . -A ${{ matrix.cmake_arch }}
+        cmake --build . --config Release --parallel
+        cmake --install .
+
+    - name: Add ring/bin to PATH (Windows x86/ARM64)
+      if: matrix.msvc_arch != ''
+      shell: pwsh
+      run: |
+        echo "$((Get-Location).Path)\ring\bin" >> $env:GITHUB_PATH
+
+    - name: Run tests in FreeBSD VM and run tests
+      if: matrix.freebsd == true
+      uses: vmactions/freebsd-vm@v1
+      with:
+        release: "15.1"
+        arch: amd64
+        usesh: true
+        sync: rsync
+        mem: 4096
+        prepare: |
+          pkg update -f
+          pkg install -y cmake git ninja pkgconf
+        run: |
+          git clone --branch master --depth 1 https://github.com/ring-lang/ring.git ring
+          cd ring
+          cd language
+          cmake . -DCMAKE_BUILD_TYPE=Release -GNinja
+          ninja install
+          cd ../..
+          export PATH=$PWD/ring/bin:$PATH
+          export LD_LIBRARY_PATH=$PWD/ring/lib:${LD_LIBRARY_PATH:-}
+          cd test
+          ring CFFI_test.ring
 
     - name: Run tests
+      if: matrix.msvc_arch == '' && matrix.freebsd != true
       uses: ysdragon/ring-action@v1
       with:
         file: "test/CFFI_test.ring"
