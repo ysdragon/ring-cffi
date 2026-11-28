@@ -12,12 +12,12 @@ jobs:
     strategy:
       matrix:
         include:
-        - release: "15.0"
+        - release: "15.1"
           arch: amd64
           arch_name: amd64
           name: freebsd-amd64
           runner: ubuntu-latest
-        # - release: "15.0"
+        # - release: "15.1"
         #   arch: aarch64
         #   arch_name: arm64
         #   name: freebsd-arm64
@@ -25,7 +25,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
 
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
       with:
         submodules: recursive
 
@@ -66,7 +66,7 @@ jobs:
           ninja
 
     - name: Upload artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: ring-cffi-${{ matrix.name }}
         path: lib
