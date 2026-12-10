@@ -15,9 +15,9 @@ aPackageInfo = [
 	],
 	:libs = 	[
 		[
-			:name = "",
-			:version = "",
-			:providerusername = ""
+			:name = "ringcurl",
+			:version = "1.0.18",
+			:providerusername = "ringpackages"
 		]
 	],
 	:files = 	[
@@ -51,6 +51,7 @@ aPackageInfo = [
 		"src/utils/install.ring",
 		"src/utils/uninstall.ring",
 		"src/utils/color.ring",
+		"src/utils/json.ring",
 		# Tests
 		"test/CFFI_test.ring",
 		# Examples
@@ -83,15 +84,10 @@ aPackageInfo = [
 
 	],
 	:windowsfiles = 	[
-		"lib/windows/amd64/ring_cffi.dll",
-		"lib/windows/i386/ring_cffi.dll",
-		"lib/windows/arm64/ring_cffi.dll"
+
 	],
 	:linuxfiles = 	[
-		"lib/linux/amd64/libring_cffi.so",
-		"lib/linux/arm64/libring_cffi.so",
-		"lib/linux/musl/amd64/libring_cffi.so",
-		"lib/linux/musl/arm64/libring_cffi.so"
+
 	],
 	:ubuntufiles = 	[
 
@@ -100,11 +96,10 @@ aPackageInfo = [
 
 	],
 	:macosfiles = 	[
-		"lib/macos/amd64/libring_cffi.dylib",
-		"lib/macos/arm64/libring_cffi.dylib"
+
 	],
 	:freebsdfiles = 	[
-		"lib/freebsd/amd64/libring_cffi.so"
+
 	],
 	:windowsringfolderfiles = 	[
 

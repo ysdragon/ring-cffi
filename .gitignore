@@ -21,3 +21,5 @@ Thumbs.db
 
 # Others
 # tests/
+# Prebuilt binaries are published as GitHub Release assets
+/lib/

@@ -140,3 +140,25 @@ func printHeader cMessage
 	? colorText([:text = "  " + cMessage, :color = :BRIGHT_WHITE, :style = :BOLD])
 	? colorText([:text = " " + cLine, :color = :BRIGHT_BLUE, :style = :DIM])
 	? ""
+
+# ============================================================================
+# Log aliases (im2ansi / ring2apk style)
+# ============================================================================
+
+func logInfo cMessage
+	printInfo(cMessage)
+
+func logSuccess cMessage
+	printSuccess(cMessage)
+
+func logWarning cMessage
+	printWarning(cMessage)
+
+func logError cMessage
+	printError(cMessage)
+
+func logStep cMessage
+	printStep(cMessage)
+
+func logHeader cMessage
+	printHeader(cMessage)

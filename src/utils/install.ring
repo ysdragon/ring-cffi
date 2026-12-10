@@ -1,12 +1,13 @@
 /*
 	Ring CFFI Library Install Script
 	------------------------------------
-	Installs Ring CFFI library for the current platform.
-	Detects OS and architecture, then copies or symlinks the library
-	to the appropriate system location.
+	Downloads the release binary matching the current platform and installs it.
+	One script for Windows, Linux (glibc/musl), macOS and FreeBSD.
 */
 
 load "stdlibcore.ring"
+load "libcurl.ring"
+load "src/utils/json.ring"
 load "src/utils/color.ring"
 
 # ============================================================================
@@ -18,6 +19,8 @@ C_PACKAGE_NAME     = "ring-cffi"
 C_NEW_PACKAGE_NAME = "cffi"
 C_LIB_NAME         = "ring_" + C_NEW_PACKAGE_NAME
 C_SAMPLES_DIR      = "Using" + upper(C_NEW_PACKAGE_NAME)
+C_REPO_USER        = "ysdragon"
+C_REPO_NAME        = "ring-cffi"
 
 # ============================================================================
 # Main Entry Point
@@ -46,6 +49,10 @@ class Installer
 	cSamplesPath  = ""
 	cExamplesPath = ""
 
+	# Release selection
+	cReleaseTag = ""
+	cAssetName  = ""
+
 	func init
 		if not detectPlatform()
 			return
@@ -57,7 +64,7 @@ class Installer
 
 		initializePaths()
 
-		if not verifyLibrary()
+		if not downloadLibrary()
 			return
 		ok
 
@@ -78,15 +85,14 @@ class Installer
 		but isMacOSX()
 			configurePlatform("macos", "lib", ".dylib", "/")
 		else
-			printError("Unsupported operating system detected!")
+			logError("Unsupported operating system detected!")
 			return false
 		ok
 		return true
 
 	func detectMusl
-		# Detect musl libc by checking ldd output
 		cOutput = systemCmd("sh -c 'ldd 2>&1'")
-		if substr(cOutput, "musl")
+		if substr(cOutput, "musl") > 0
 			lIsMusl = true
 		ok
 
@@ -105,52 +111,164 @@ class Installer
 			on "x64"
 				cArchName = "amd64"
 			on "arm64"
+				cArchName = "arm64"
 			other
-				printError("Unsupported architecture: " + cArchName)
+				logError("Unsupported architecture: " + cArchName)
 				return false
 		off
 
 		return true
-
-	# ========================================================================
-	# Path Configuration
-	# ========================================================================
 
 	func initializePaths
 		cPackagePath = buildPath([
 			exefolder(), "..", "tools", "ringpm", "packages", C_PACKAGE_NAME
 		])
 
-		# Build library path - use musl subdirectory on Linux if musl is detected
-		if lIsMusl
-			cLibPath = buildPath([
-				cPackagePath, "lib", cOSName, "musl", cArchName,
-				cLibPrefix + C_LIB_NAME + cLibExt
-			])
-		else
-			cLibPath = buildPath([
-				cPackagePath, "lib", cOSName, cArchName,
-				cLibPrefix + C_LIB_NAME + cLibExt
-			])
-		ok
-
 		cExamplesPath = buildPath([cPackagePath, "examples"])
 		cSamplesPath  = buildPath([exefolder(), "..", "samples", C_SAMPLES_DIR])
 
-	func verifyLibrary
-		if fexists(cLibPath)
-			return true
+	# ========================================================================
+	# Release Download
+	# ========================================================================
+
+	func downloadLibrary
+		cReleaseTag = sysget("RING_CFFI_RELEASE_TAG")
+
+		cApiUrl = "https://api.github.com/repos/" + C_REPO_USER + "/" +
+				  C_REPO_NAME + "/releases/latest"
+		if cReleaseTag != ""
+			cApiUrl = "https://api.github.com/repos/" + C_REPO_USER + "/" +
+					  C_REPO_NAME + "/releases/tags/" + cReleaseTag
+			logInfo("Using release tag: " + cReleaseTag)
 		ok
 
-		printError(C_PRETTY_NAME + " library not found!")
-		printSubStep("Expected location: " + cLibPath)
+		logInfo("Detected System: " + cOSName + "-" + cArchName)
 		if lIsMusl
-			printInfo("Detected musl libc environment (Alpine Linux, etc.)")
-			printSubStep("Ensure library is built for: " + cOSName + "/musl/" + cArchName)
-		else
-			printSubStep("Ensure library is built for: " + cOSName + "/" + cArchName)
+			logInfo("Detected musl libc environment")
 		ok
-		printInfo("See build instructions: " + buildPath([cPackagePath, "README.md"]))
+
+		logStep("Fetching release info from GitHub...")
+
+		curl = curl_easy_init()
+		curl_easy_setopt(curl, CURLOPT_URL, cApiUrl)
+		curl_easy_setopt(curl, CURLOPT_USERAGENT, "Ring CFFI Installer")
+		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1)
+		if cOSName = "windows"
+			curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0)
+		ok
+		cJsonResponse = curl_easy_perform_silent(curl)
+		curl_easy_cleanup(curl)
+
+		oResponse = NULL
+		aAssets = []
+		if len(cJsonResponse) >= 10
+			try
+				oResponse = json_parse(cJsonResponse)
+			catch
+				oResponse = NULL
+			done
+			if not json_isobject(oResponse)
+				oResponse = NULL
+			else
+				aAssets = oResponse.getValue("assets")
+			ok
+		ok
+
+		# /releases/latest excludes pre-releases and 404s until 1.0 is published.
+		# Fall back to the newest release (including pre-releases) while previewing.
+		if (isNull(oResponse) or len(aAssets) = 0) and cReleaseTag = ""
+			logWarning("No stable release found, trying the latest pre-release...")
+			cAllUrl = "https://api.github.com/repos/" + C_REPO_USER + "/" +
+					  C_REPO_NAME + "/releases"
+			curl = curl_easy_init()
+			curl_easy_setopt(curl, CURLOPT_URL, cAllUrl)
+			curl_easy_setopt(curl, CURLOPT_USERAGENT, "Ring CFFI Installer")
+			curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1)
+			if cOSName = "windows"
+				curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0)
+			ok
+			cAllJson = curl_easy_perform_silent(curl)
+			curl_easy_cleanup(curl)
+
+			if len(cAllJson) >= 10
+				try
+					aReleases = json_parse(cAllJson)
+				catch
+					aReleases = []
+				done
+				if isList(aReleases) and len(aReleases) > 0
+					oResponse = aReleases[1]
+					if json_isobject(oResponse)
+						aAssets = oResponse.getValue("assets")
+					else
+						oResponse = NULL
+					ok
+				ok
+			ok
+		ok
+
+		if isNull(oResponse)
+			return failInstall("Failed to retrieve release information.")
+		ok
+
+		if len(aAssets) = 0
+			return failInstall("No assets found in the selected release.")
+		ok
+
+		cTargetSearch = cOSName + "-" + cArchName
+		if lIsMusl
+			cTargetSearch = "linux-musl-" + cArchName
+		ok
+
+		cDownloadUrl = ""
+		for asset in aAssets
+			cName = asset.getValue("name")
+			if substr(cName, cTargetSearch) = 0
+				loop
+			ok
+			cAssetName  = cName
+			cDownloadUrl = asset.getValue("browser_download_url")
+			exit
+		next
+
+		if isNull(cDownloadUrl)
+			return failInstall("No release asset found for " + cTargetSearch)
+		ok
+
+		logInfo("Downloading from: " + cDownloadUrl)
+
+		curl = curl_easy_init()
+		curl_easy_setopt(curl, CURLOPT_URL, cDownloadUrl)
+		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1)
+		curl_easy_setopt(curl, CURLOPT_USERAGENT, "Ring CFFI Installer")
+		curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 1)
+		if cOSName = "windows"
+			curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0)
+		ok
+		cContent = curl_easy_perform_silent(curl)
+		curl_easy_cleanup(curl)
+
+		if len(cContent) = 0
+			return failInstall("Download failed (empty response).")
+		ok
+
+		cLibPath = buildPath([cPackagePath, cLibPrefix + C_LIB_NAME + cLibExt])
+		write(cLibPath, cContent)
+
+		if not fexists(cLibPath)
+			return failInstall("Download failed (write error).")
+		ok
+
+		if cOSName != "windows"
+			systemSilent('chmod +x "' + cLibPath + '"')
+		ok
+
+		logSuccess("Downloaded " + cAssetName)
+		return true
+
+	func failInstall cMessage
+		logError(cMessage)
+		shutdown(1)
 		return false
 
 	# ========================================================================
@@ -158,29 +276,28 @@ class Installer
 	# ========================================================================
 
 	func performInstallation
-		printHeader("Installing " + C_PRETTY_NAME)
-		
+		logHeader("Installing " + C_PRETTY_NAME)
+
 		try
-			printStep("Installing library for " + cOSName + "/" + cArchName + "…")
+			logStep("Installing library for " + cOSName + "-" + cArchName + "...")
 			installLibrary()
-			printSuccess("Library installed")
-			
-			printStep("Copying examples…")
+			logSuccess("Library installed")
+
+			logStep("Copying examples...")
 			copyExamples()
-			printSuccess("Examples copied")
-			
-			printStep("Updating Ring configuration…")
+			logSuccess("Examples copied")
+
+			logStep("Updating Ring configuration...")
 			updateRingConfig()
-			printSuccess("Configuration updated")
-			
-			printStep("Setting up Ring2EXE…")
+			logSuccess("Configuration updated")
+
+			logStep("Setting up Ring2EXE...")
 			setupRing2EXE()
-			printSuccess("Ring2EXE configured")
-			
+			logSuccess("Ring2EXE configured")
+
 			showSuccessMessage()
 		catch
-			printError("Failed to install " + C_PRETTY_NAME + "!")
-			printSubStep("Details: " + cCatchError)
+			logError("Failed to install " + C_PRETTY_NAME + "! Details: " + cCatchError)
 		done
 
 	func installLibrary
@@ -196,27 +313,19 @@ class Installer
 	func installUnixLibrary
 		cRingLibDir = buildPath([exefolder(), "..", "lib"])
 
-		# Determine system library directory
 		if isFreeBSD() or isMacOSX()
 			cSystemLibDir = "/usr/local/lib"
 		else
 			cSystemLibDir = "/usr/lib"
 		ok
 
-		# Symlink to Ring lib directory
 		system('ln -sf "' + cLibPath + '" "' + cRingLibDir + '"')
 
-		# Symlink to system lib directory (with privilege escalation fallback)
 		cLinkCmd = 'ln -sf "' + cLibPath + '" "' + cSystemLibDir + '"'
 		system(buildElevatedCommand(cLinkCmd))
 
-	func buildElevatedCommand baseCmd
-		return 'which sudo >/dev/null 2>&1 && sudo ' + baseCmd +
-			   ' || (which doas >/dev/null 2>&1 && doas ' + baseCmd +
-			   ' || ' + baseCmd + ')'
-
 	# ========================================================================
-	# Examples & Configuration
+	# Configuration & Examples
 	# ========================================================================
 
 	func copyExamples
@@ -250,7 +359,6 @@ class Installer
 			remove(cOldConfigPath)
 		ok
 
-		# Ensure load directory exists
 		cLoadDir = buildPath([exefolder(), "load"])
 		ensureDirectory(cLoadDir)
 
@@ -283,10 +391,10 @@ class Installer
 
 	func showSuccessMessage
 		? ""
-		printSuccess(C_PRETTY_NAME + " installed successfully!")
+		logSuccess(C_PRETTY_NAME + " installed successfully!")
 		? ""
-		printInfo("Samples: " + cSamplesPath)
-		printInfo("Examples: " + cExamplesPath)
+		logInfo("Samples: " + cSamplesPath)
+		logInfo("Examples: " + cExamplesPath)
 		? ""
 
 	# ========================================================================
@@ -310,3 +418,8 @@ class Installer
 		if not direxists(cPath)
 			makeDir(cPath)
 		ok
+
+	func buildElevatedCommand baseCmd
+		return 'which sudo >/dev/null 2>&1 && sudo ' + baseCmd +
+			   ' || (which doas >/dev/null 2>&1 && doas ' + baseCmd +
+			   ' || ' + baseCmd + ')'
